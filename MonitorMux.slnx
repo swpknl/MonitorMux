@@ -1,3 +1,4 @@
 <Solution>
   <Project Path="MonitorMux.csproj" />
+  <Project Path="tests/MonitorMux.Tests/MonitorMux.Tests.csproj" />
 </Solution>

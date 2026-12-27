@@ -1,5 +1,3 @@
-using System.Globalization;
-
 namespace MonitorMux;
 
 public partial class Form1 : Form
@@ -10,6 +8,10 @@ public partial class Form1 : Form
     private readonly bool _startInTray;
     private bool _initialVisibilitySuppressed;
     private bool _allowExit;
+    private bool _loading;
+
+    // Displays take a moment to answer DDC/CI after a hotplug or resume, so refresh is delayed.
+    private readonly System.Windows.Forms.Timer _refreshTimer = new() { Interval = 3000 };
 
     private NotifyIcon _trayIcon = null!;
     private ToolStripMenuItem _startupMenuItem = null!;
@@ -25,7 +27,11 @@ public partial class Form1 : Form
         InitializeComponent();
         SetupTrayIcon();
 
-        Load += (_, _) => RefreshMonitors();
+        _refreshTimer.Tick += (_, _) =>
+        {
+            _refreshTimer.Stop();
+            RefreshMonitors();
+        };
 
         Resize += (_, _) =>
         {
@@ -43,6 +49,7 @@ public partial class Form1 : Form
             }
 
             _config.Save();
+            _refreshTimer.Dispose();
             foreach (var m in _monitors)
                 MonitorControl.Release(m);
             _trayIcon.Visible = false;
@@ -51,10 +58,30 @@ public partial class Form1 : Form
 
         btnRefresh.Click += (_, _) => RefreshMonitors();
         btnReadCurrent.Click += (_, _) => ReadCurrent();
+        txtHdmi1Code.TextChanged += (_, _) => SaveCurrentProfile();
+        txtHdmi2Code.TextChanged += (_, _) => SaveCurrentProfile();
+        txtUsbcCode.TextChanged += (_, _) => SaveCurrentProfile();
         btnHdmi1.Click += (_, _) => SwitchTo(txtHdmi1Code);
         btnHdmi2.Click += (_, _) => SwitchTo(txtHdmi2Code);
         btnUsbc.Click += (_, _) => SwitchTo(txtUsbcCode);
-        cmbMonitors.SelectedIndexChanged += (_, _) => LoadProfileForSelection();
+        cmbMonitors.SelectedIndexChanged += (_, _) => OnSelectionChanged();
+
+        // Done here rather than on Load, which never fires for a --tray start and would leave
+        // the tray menu with no monitor to act on.
+        RefreshMonitors();
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        const int WM_DISPLAYCHANGE = 0x007E, WM_POWERBROADCAST = 0x0218, PBT_APMRESUMEAUTOMATIC = 0x12;
+
+        if (m.Msg == WM_DISPLAYCHANGE || (m.Msg == WM_POWERBROADCAST && m.WParam == PBT_APMRESUMEAUTOMATIC))
+        {
+            _refreshTimer.Stop();
+            _refreshTimer.Start();
+        }
+
+        base.WndProc(ref m);
     }
 
     // Standard trick to start with no visible window/taskbar flash when launched at logon:
@@ -140,11 +167,17 @@ public partial class Form1 : Form
 
         cmbMonitors.Items.Clear();
         foreach (var m in _monitors)
-            cmbMonitors.Items.Add($"{m.FriendlyName} ({m.AdapterDeviceName})");
+            cmbMonitors.Items.Add($"{m.FriendlyName} ({m.AdapterDeviceName}){(m.Responds ? "" : " - no DDC/CI reply")}");
 
         if (cmbMonitors.Items.Count > 0)
         {
-            cmbMonitors.SelectedIndex = 0;
+            // Selecting programmatically must not overwrite the remembered choice, or unplugging
+            // that monitor once would forget it.
+            _loading = true;
+            cmbMonitors.SelectedIndex = MonitorSelection.Pick(
+                _monitors.Select(m => (KeyOf(m), m.Responds)).ToList(), _config.SelectedMonitor);
+            _loading = false;
+            LoadProfileForSelection();
         }
         else
         {
@@ -153,16 +186,31 @@ public partial class Form1 : Form
         }
     }
 
+    private static string KeyOf(MonitorEntry m) => m.InstanceKey ?? m.FriendlyName;
+
+    private void OnSelectionChanged()
+    {
+        var monitor = SelectedMonitor;
+        if (_loading || monitor == null)
+            return;
+
+        _config.SelectedMonitor = KeyOf(monitor);
+        SaveConfig();
+        LoadProfileForSelection();
+    }
+
     private void LoadProfileForSelection()
     {
         var monitor = SelectedMonitor;
         if (monitor == null)
             return;
 
-        var profile = _config.GetProfile(monitor.FriendlyName);
-        txtHdmi1Code.Text = "0x" + profile.Hdmi1Code.ToString("X2");
-        txtHdmi2Code.Text = "0x" + profile.Hdmi2Code.ToString("X2");
-        txtUsbcCode.Text = "0x" + profile.UsbcCode.ToString("X2");
+        var profile = _config.GetProfile(KeyOf(monitor), monitor.FriendlyName);
+        _loading = true;
+        txtHdmi1Code.Text = InputCode.Format(profile.Hdmi1Code);
+        txtHdmi2Code.Text = InputCode.Format(profile.Hdmi2Code);
+        txtUsbcCode.Text = InputCode.Format(profile.UsbcCode);
+        _loading = false;
         lblCurrentValue.Text = "(unread)";
     }
 
@@ -170,20 +218,21 @@ public partial class Form1 : Form
     {
         var monitor = SelectedMonitor;
         if (monitor == null)
+        {
+            Report("No monitor found.", isError: true);
             return;
+        }
 
         if (MonitorControl.TryGetInputSource(monitor, out uint current, out uint max))
         {
             lblCurrentValue.Text = $"0x{current:X2} (max 0x{max:X2})";
-            SetStatus($"Current input code is 0x{current:X2}.", isError: false);
+            Report($"{monitor.FriendlyName}: current input code is 0x{current:X2}.", isError: false);
         }
         else
         {
             lblCurrentValue.Text = "(read failed)";
-            SetStatus($"Could not read the current input (Win32 error {MonitorControl.LastWin32Error}). " +
-                "Make sure DDC/CI is enabled in the monitor's OSD menu (often System > DDC/CI), and that " +
-                "the cable runs directly from the PC to the monitor rather than through a hub, dock, or KVM switch, " +
-                "which often block DDC/CI.", isError: true);
+            Report($"Could not read {monitor.FriendlyName} (error 0x{MonitorControl.LastWin32Error:X8}). " +
+                "Check that DDC/CI is on in the monitor's menu, and avoid docks, hubs and KVMs.", isError: true);
         }
     }
 
@@ -191,46 +240,55 @@ public partial class Form1 : Form
     {
         var monitor = SelectedMonitor;
         if (monitor == null)
-            return;
-
-        if (!TryParseCode(codeBox.Text, out uint code))
         {
-            SetStatus("Enter the code as hex, e.g. 0x11.", isError: true);
+            Report("No monitor found.", isError: true);
             return;
         }
 
-        SaveCurrentProfile();
+        if (!InputCode.TryParse(codeBox.Text, out uint code))
+        {
+            Report("Enter the code as hex from 0x01 to 0xFF, e.g. 0x11.", isError: true);
+            return;
+        }
 
         if (MonitorControl.TrySetInputSource(monitor, code))
-            SetStatus($"Sent switch command (0x{code:X2}). If nothing changed, try the other code value below.", isError: false);
+        {
+            // No balloon on success: the screen changing is the feedback.
+            SetStatus($"Sent switch command (0x{code:X2}) to {monitor.FriendlyName}. If nothing changed, try another code.", isError: false);
+        }
         else
-            SetStatus($"Switch command failed (Win32 error {MonitorControl.LastWin32Error}). " +
-                "Make sure DDC/CI is enabled in the monitor's OSD menu, and that the cable runs directly " +
-                "from the PC to the monitor rather than through a hub, dock, or KVM switch.", isError: true);
+        {
+            Report($"Could not switch {monitor.FriendlyName} (error 0x{MonitorControl.LastWin32Error:X8}). " +
+                "Check that DDC/CI is on in the monitor's menu, and avoid docks, hubs and KVMs.", isError: true);
+        }
     }
 
     private void SaveCurrentProfile()
     {
         var monitor = SelectedMonitor;
-        if (monitor == null)
+        if (_loading || monitor == null)
             return;
 
-        if (TryParseCode(txtHdmi1Code.Text, out uint c1) && TryParseCode(txtHdmi2Code.Text, out uint c2) && TryParseCode(txtUsbcCode.Text, out uint c3))
+        if (InputCode.TryParse(txtHdmi1Code.Text, out uint c1) && InputCode.TryParse(txtHdmi2Code.Text, out uint c2) && InputCode.TryParse(txtUsbcCode.Text, out uint c3))
         {
-            var profile = _config.GetProfile(monitor.FriendlyName);
-            profile.Hdmi1Code = (int)c1;
-            profile.Hdmi2Code = (int)c2;
-            profile.UsbcCode = (int)c3;
-            _config.Save();
+            _config.SetProfile(KeyOf(monitor), monitor.FriendlyName,
+                new MonitorProfile { Hdmi1Code = (int)c1, Hdmi2Code = (int)c2, UsbcCode = (int)c3 });
+            SaveConfig();
         }
     }
 
-    private static bool TryParseCode(string text, out uint value)
+    private void SaveConfig()
     {
-        text = text.Trim();
-        if (text.StartsWith("0x", StringComparison.OrdinalIgnoreCase))
-            text = text[2..];
-        return uint.TryParse(text, NumberStyles.HexNumber, CultureInfo.InvariantCulture, out value);
+        if (!_config.Save())
+            SetStatus("Could not save settings.", isError: true);
+    }
+
+    /// <summary>Status for a user action; shown as a tray balloon when the window is hidden.</summary>
+    private void Report(string message, bool isError)
+    {
+        SetStatus(message, isError);
+        if (!Visible)
+            _trayIcon.ShowBalloonTip(5000, "MonitorMux", message, isError ? ToolTipIcon.Error : ToolTipIcon.Info);
     }
 
     private void SetStatus(string message, bool isError)

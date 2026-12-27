@@ -11,6 +11,12 @@ public sealed class MonitorEntry
     public required string Description { get; init; }
     public required string FriendlyName { get; init; }
     public required string AdapterDeviceName { get; init; }
+
+    /// <summary>PnP device instance path: unique per unit and port, unlike the model name.</summary>
+    public string? InstanceKey { get; init; }
+
+    /// <summary>Whether the monitor answered a DDC/CI read when it was enumerated.</summary>
+    public bool Responds { get; set; }
 }
 
 /// <summary>
@@ -118,17 +124,21 @@ public static class MonitorControl
 
             for (int i = 0; i < count; i++)
             {
-                string friendlyName = ResolveEdidFriendlyName(mi.szDevice, i, edidNamesByInstance)
+                string? instanceKey = GetInstanceKey(mi.szDevice, i);
+                string friendlyName = (instanceKey != null ? edidNamesByInstance.GetValueOrDefault(instanceKey) : null)
                     ?? GetFriendlyName(mi.szDevice)
                     ?? mi.szDevice;
 
-                results.Add(new MonitorEntry
+                var entry = new MonitorEntry
                 {
                     Handle = physicalMonitors[i].hPhysicalMonitor,
                     Description = physicalMonitors[i].szPhysicalMonitorDescription,
                     FriendlyName = friendlyName,
                     AdapterDeviceName = mi.szDevice,
-                });
+                    InstanceKey = instanceKey,
+                };
+                entry.Responds = TryGetInputSource(entry, out _, out _);
+                results.Add(entry);
             }
 
             return true;
@@ -177,7 +187,7 @@ public static class MonitorControl
         return result;
     }
 
-    private static string? ResolveEdidFriendlyName(string adapterDeviceName, int monitorIndex, Dictionary<string, string> edidNamesByInstance)
+    private static string? GetInstanceKey(string adapterDeviceName, int monitorIndex)
     {
         var dd = new DISPLAY_DEVICE { cb = Marshal.SizeOf<DISPLAY_DEVICE>() };
         if (!EnumDisplayDevices(adapterDeviceName, (uint)monitorIndex, ref dd, EDD_GET_DEVICE_INTERFACE_NAME))
@@ -190,9 +200,7 @@ public static class MonitorControl
             return null;
 
         var deviceClass = parts[0].Length > 4 ? parts[0][4..] : parts[0];
-        var instanceKey = $"{deviceClass}\\{parts[1]}\\{parts[2]}";
-
-        return edidNamesByInstance.TryGetValue(instanceKey, out var name) ? name : null;
+        return $"{deviceClass}\\{parts[1]}\\{parts[2]}";
     }
 
     public static void Release(MonitorEntry entry)

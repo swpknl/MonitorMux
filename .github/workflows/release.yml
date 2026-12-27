@@ -4,10 +4,14 @@ on:
   pull_request:
     types: [closed]
     branches: [main]
+    paths-ignore: ["**.md", "LICENSE", ".gitignore"]
   workflow_dispatch:
 
 permissions:
   contents: write
+
+# Two merges close together must not compute the same version.
+concurrency: release
 
 jobs:
   build-and-release:
@@ -41,19 +45,14 @@ jobs:
           echo "Latest tag: ${latest:-none}, new tag: $new_tag"
           echo "tag=$new_tag" >> "$GITHUB_OUTPUT"
 
-      - name: Create and push tag
-        shell: bash
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          git tag "${{ steps.version.outputs.tag }}"
-          git push origin "${{ steps.version.outputs.tag }}"
-
       - name: Restore
         run: dotnet restore MonitorMux.csproj
 
       - name: Build
         run: dotnet build MonitorMux.csproj -c Release --no-restore
+
+      - name: Test
+        run: dotnet test tests/MonitorMux.Tests -c Release
 
       - name: Publish
         run: dotnet publish MonitorMux.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -o publish
@@ -61,6 +60,14 @@ jobs:
       - name: Zip artifact
         shell: pwsh
         run: Compress-Archive -Path publish\MonitorMux.exe -DestinationPath MonitorMux-win-x64.zip
+
+      - name: Create and push tag
+        shell: bash
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git tag "${{ steps.version.outputs.tag }}"
+          git push origin "${{ steps.version.outputs.tag }}"
 
       - name: Create Release
         uses: softprops/action-gh-release@v2
