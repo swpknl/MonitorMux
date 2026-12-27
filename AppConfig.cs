@@ -17,6 +17,9 @@ public class AppConfig
 {
     public Dictionary<string, MonitorProfile> Profiles { get; set; } = new();
 
+    /// <summary>Key of the monitor last picked in the window; tray commands act on it.</summary>
+    public string? SelectedMonitor { get; set; }
+
     private static string ConfigPath =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "MonitorMux", "config.json");
 
@@ -25,11 +28,12 @@ public class AppConfig
     private static string LegacyConfigPath =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "BenqInputSwitcher", "config.json");
 
-    public static AppConfig Load()
+    public static AppConfig Load() => Load(File.Exists(ConfigPath) ? ConfigPath : LegacyConfigPath);
+
+    public static AppConfig Load(string path)
     {
         try
         {
-            var path = File.Exists(ConfigPath) ? ConfigPath : LegacyConfigPath;
             if (File.Exists(path))
             {
                 var json = File.ReadAllText(path);
@@ -46,22 +50,43 @@ public class AppConfig
         return new AppConfig();
     }
 
-    public void Save()
+    public bool Save() => Save(ConfigPath);
+
+    public bool Save(string path)
     {
-        var dir = Path.GetDirectoryName(ConfigPath)!;
-        Directory.CreateDirectory(dir);
-        var json = JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
-        File.WriteAllText(ConfigPath, json);
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            var json = JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true });
+            File.WriteAllText(path, json);
+            return true;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
     }
 
-    public MonitorProfile GetProfile(string key)
+    /// <summary>
+    /// Codes for one monitor. A monitor with no profile of its own (first run after upgrading,
+    /// or moved to another port) starts from the last codes saved for the same model.
+    /// </summary>
+    public MonitorProfile GetProfile(string key, string model)
     {
-        if (!Profiles.TryGetValue(key, out var profile))
-        {
-            profile = new MonitorProfile();
-            Profiles[key] = profile;
-        }
+        if (Profiles.TryGetValue(key, out var profile) || Profiles.TryGetValue(model, out profile))
+            return profile;
 
-        return profile;
+        return new MonitorProfile();
+    }
+
+    public void SetProfile(string key, string model, MonitorProfile profile)
+    {
+        Profiles[key] = profile;
+        Profiles[model] = new MonitorProfile
+        {
+            Hdmi1Code = profile.Hdmi1Code,
+            Hdmi2Code = profile.Hdmi2Code,
+            UsbcCode = profile.UsbcCode,
+        };
     }
 }

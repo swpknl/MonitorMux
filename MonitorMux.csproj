@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
@@ -12,6 +12,11 @@
     <Product>MonitorMux</Product>
     <AssemblyTitle>MonitorMux</AssemblyTitle>
   </PropertyGroup>
+
+  <!-- The test project lives under this folder; keep its files out of the app. -->
+  <ItemGroup>
+    <Compile Remove="tests/**" />
+  </ItemGroup>
 
   <ItemGroup>
     <Content Include="icon.ico" />

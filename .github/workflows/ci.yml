@@ -23,3 +23,6 @@ jobs:
 
       - name: Build
         run: dotnet build MonitorMux.csproj -c Release --no-restore
+
+      - name: Test
+        run: dotnet test tests/MonitorMux.Tests -c Release

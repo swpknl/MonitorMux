@@ -27,7 +27,8 @@ MonitorMux uses the Windows Monitor Configuration API (`dxva2.dll`) to send DDC/
 ## Building
 
 ```
-dotnet build -c Release
+dotnet build MonitorMux.slnx -c Release
+dotnet test MonitorMux.slnx -c Release
 ```
 
 ## Publishing a single-file exe
@@ -41,7 +42,7 @@ Output lands in `bin/Release/net10.0-windows/win-x64/publish/MonitorMux.exe`.
 ## Usage
 
 1. Launch `MonitorMux.exe`.
-2. Pick your monitor from the dropdown.
+2. Pick your monitor from the dropdown. The choice is remembered, and the tray menu acts on it.
 3. Click **Read Current** to see its current input code.
 4. Click **Switch to HDMI 1** / **Switch to HDMI 2** / **Switch to USB-C / DP**.
 
@@ -54,6 +55,7 @@ Right-click the tray icon to switch inputs directly, or to toggle **Start with W
 ## Troubleshooting
 
 - **"Read failed" / switch does nothing**: Almost always either DDC/CI is disabled in the monitor's OSD, or the monitor is connected through a dock/hub/KVM that blocks the DDC/CI channel. Try a direct cable from the PC/GPU to the monitor to confirm.
+- **"No DDC/CI reply" next to a monitor**: It didn't answer when the list was built. Turn DDC/CI on in its menu, power-cycle the monitor, then click **Refresh**. Built-in laptop screens never reply.
 - **Wrong input gets selected**: Your monitor uses non-default VCP codes for its inputs — see the "Read Current" workflow above.
 
 ## License
